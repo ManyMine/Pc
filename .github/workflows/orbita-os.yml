@@ -1,0 +1,181 @@
+# Orbita OS (Debian 13 + Firefox). Salve em .github/workflows/orbita-os.yml
+# e rode em: Actions > Gerar Orbita OS > Run workflow
+name: Gerar Orbita OS
+on: workflow_dispatch
+permissions:
+  contents: write
+jobs:
+  iso:
+    runs-on: ubuntu-latest
+    timeout-minutes: 100
+    steps:
+      - name: Criar a receita
+        run: |
+          cat > arte.py <<'FIM'
+          # arte e som originais do Orbita OS
+          import math, random, struct, wave
+          from PIL import Image, ImageDraw
+          R = "config/includes.chroot/usr/share/"
+          def mix(a, b, t):
+              t = max(0, min(1, t))
+              return tuple(int(x + (y - x) * t) for x, y in zip(a, b))
+          def grad(w, h, a, b):
+              g = Image.new("RGB", (64, 64))
+              g.putdata([mix(a, b, (x + y) / 126) for y in range(64) for x in range(64)])
+              return g.resize((w, h), Image.BICUBIC).convert("RGBA")
+          def planet(d, a, b):
+              p = grad(d, d, a, b)
+              m = Image.new("L", (d * 2, d * 2), 0)
+              ImageDraw.Draw(m).ellipse([0, 0, d * 2 - 1, d * 2 - 1], fill=255)
+              p.putalpha(m.resize((d, d), Image.LANCZOS))
+              return p
+          wall = grad(1920, 1080, (14, 10, 32), (52, 25, 90))
+          d = ImageDraw.Draw(wall, "RGBA")
+          random.seed(7)
+          for _ in range(220):
+              x, y = random.randrange(1920), random.randrange(800)
+              d.ellipse([x, y, x + 2, y + 2], fill=(255, 255, 255, random.randrange(40, 160)))
+          wall.alpha_composite(planet(1300, (255, 150, 102), (58, 34, 128)), (1120, 620))
+          for a, b in ((900, 330), (1150, 430)):
+              layer = Image.new("RGBA", (2600, 1400), (0, 0, 0, 0))
+              ImageDraw.Draw(layer).ellipse([1300 - a, 700 - b, 1300 + a, 700 + b], outline=(255, 255, 255, 40), width=3)
+              layer = layer.rotate(20, center=(1300, 700), resample=Image.BICUBIC)
+              wall.alpha_composite(layer, (470, 570))
+          wall.convert("RGB").save(R + "backgrounds/orbita.png")
+          S = 4
+          logo = Image.new("RGBA", (400 * S, 240 * S), (0, 0, 0, 0))
+          def ring(a0, a1):
+              l = Image.new("RGBA", logo.size, (0, 0, 0, 0))
+              ImageDraw.Draw(l).arc([30 * S, 62 * S, 370 * S, 178 * S], a0, a1, fill=(255, 196, 110, 255), width=9 * S)
+              logo.alpha_composite(l.rotate(20, resample=Image.BICUBIC))
+          ring(180, 360)
+          logo.alpha_composite(planet(170 * S, (255, 175, 122), (96, 66, 220)), (115 * S, 35 * S))
+          ring(0, 180)
+          logo.resize((400, 240), Image.LANCZOS).save(R + "plymouth/themes/orbita/logo.png")
+          planet(22, (255, 255, 255), (200, 190, 255)).save(R + "plymouth/themes/orbita/lua.png")
+          sr = 44100
+          notas = [(0.0, 587.33), (0.16, 739.99), (0.32, 880.0), (0.52, 1174.66)]
+          out = []
+          for i in range(int(sr * 2.6)):
+              t = i / sr
+              v = sum(math.sin(2 * math.pi * f * (t - s)) * math.exp(-(t - s) * 2.4) * min(1, (t - s) / 0.01)
+                      for s, f in notas if t >= s)
+              out.append(int(v * 6500 * min(1, (2.6 - t) / 0.3)))
+          with wave.open(R + "sounds/orbita.wav", "wb") as w:
+              w.setnchannels(1); w.setsampwidth(2); w.setframerate(sr)
+              w.writeframes(struct.pack("<%dh" % len(out), *out))
+          FIM
+
+          cat > build.sh <<'FIM'
+          #!/bin/bash
+          set -euo pipefail
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update
+          apt-get install -y live-build python3-pil ca-certificates
+          mkdir -p /tmp/orbita && cd /tmp/orbita
+          lb config \
+            --distribution trixie --architectures amd64 \
+            --archive-areas "main non-free-firmware" \
+            --debian-installer none \
+            --iso-volume ORBITA_OS --iso-application "Orbita OS" \
+            --bootappend-live "boot=live components quiet splash locales=pt_BR.UTF-8 keyboard-layouts=br timezone=America/Sao_Paulo username=orbita hostname=orbita"
+
+          printf '%s\n' xserver-xorg xinit x11-xserver-utils xfce4 xfce4-terminal lightdm lightdm-gtk-greeter \
+            network-manager network-manager-applet firefox-esr firefox-esr-l10n-pt-br \
+            pipewire-audio pulseaudio-utils alsa-utils plymouth plymouth-themes \
+            locales console-setup keyboard-configuration user-setup sudo \
+            firmware-linux-free firmware-misc-nonfree firmware-realtek firmware-iwlwifi \
+            firmware-atheros firmware-brcm80211 firmware-mediatek \
+            > config/package-lists/orbita.list.chroot
+
+          I=config/includes.chroot
+          mkdir -p $I/usr/share/{backgrounds,sounds,orbita,plymouth/themes/orbita} \
+            $I/usr/local/bin $I/etc/xdg/autostart $I/etc/firefox-esr/policies config/hooks/normal
+          python3 /src/arte.py
+
+          cat > $I/usr/share/plymouth/themes/orbita/orbita.plymouth <<'EOT'
+          [Plymouth Theme]
+          Name=Orbita
+          Description=Orbita OS
+          ModuleName=script
+
+          [script]
+          ImageDir=/usr/share/plymouth/themes/orbita
+          ScriptFile=/usr/share/plymouth/themes/orbita/orbita.script
+          EOT
+
+          cat > $I/usr/share/plymouth/themes/orbita/orbita.script <<'EOT'
+          Window.SetBackgroundTopColor(0.055, 0.039, 0.125);
+          Window.SetBackgroundBottomColor(0.20, 0.10, 0.35);
+          cx = Window.GetX() + Window.GetWidth() / 2;
+          cy = Window.GetY() + Window.GetHeight() / 2;
+          img = Image("logo.png");
+          logo = Sprite(img);
+          logo.SetPosition(cx - img.GetWidth() / 2, cy - img.GetHeight() / 2, 1);
+          dot = Image("lua.png");
+          moon = Sprite(dot);
+          t = 0;
+          fun refresh () {
+            global.t += 0.07;
+            z = 0;
+            if (Math.Sin(global.t) > 0) z = 2;
+            moon.SetPosition(cx + 210 * Math.Cos(global.t) - 11, cy + 90 * Math.Sin(global.t) - 11, z);
+          }
+          Plymouth.SetRefreshFunction(refresh);
+          EOT
+
+          cat > $I/usr/share/orbita/inicio.html <<'EOT'
+          <!doctype html><html lang="pt-BR"><meta charset="utf-8"><title>Órbita OS</title>
+          <body style="margin:0;height:100vh;display:grid;place-content:center;text-align:center;font-family:sans-serif;color:#fbf8ff;background:linear-gradient(135deg,#0e0a20,#34195a)">
+          <h1 style="font-size:64px;margin:0">Órbita OS</h1><p style="font-size:22px">Tudo no seu ritmo.</p></body></html>
+          EOT
+
+          cat > $I/etc/firefox-esr/policies/policies.json <<'EOT'
+          {"policies":{"OverrideFirstRunPage":"","DontCheckDefaultBrowser":true,
+          "Homepage":{"URL":"file:///usr/share/orbita/inicio.html","StartPage":"homepage"}}}
+          EOT
+
+          cat > $I/usr/local/bin/orbita-inicio <<'EOT'
+          #!/bin/sh
+          sleep 4
+          for m in $(xrandr --query | awk '/ connected/{print $1}'); do
+            p=/backdrop/screen0/monitor$m/workspace0
+            xfconf-query -c xfce4-desktop -p $p/last-image -n -t string -s /usr/share/backgrounds/orbita.png
+            xfconf-query -c xfce4-desktop -p $p/image-style -n -t int -s 5
+          done
+          paplay /usr/share/sounds/orbita.wav &
+          exec firefox-esr file:///usr/share/orbita/inicio.html
+          EOT
+          chmod +x $I/usr/local/bin/orbita-inicio
+
+          printf '[Desktop Entry]\nType=Application\nName=Orbita\nExec=/usr/local/bin/orbita-inicio\n' \
+            > $I/etc/xdg/autostart/orbita-inicio.desktop
+
+          printf '#!/bin/sh\nset -e\nplymouth-set-default-theme orbita\nupdate-initramfs -u\n' \
+            > config/hooks/normal/9000-orbita.hook.chroot
+          chmod +x config/hooks/normal/9000-orbita.hook.chroot
+
+          lb build
+          mkdir -p /src/out
+          cp live-image-amd64.hybrid.iso /src/out/orbita-os.iso
+          FIM
+
+      - name: Construir a ISO
+        run: docker run --rm --privileged -v "$PWD:/src" -w /src debian:trixie bash build.sh
+
+      - name: Ligar numa maquina virtual e fotografar a tela
+        continue-on-error: true
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y qemu-system-x86
+          (sleep 20; echo "sendkey ret"; sleep 240; echo "screendump tela.png -f png"; sleep 10; echo quit) |
+            sudo timeout 600 qemu-system-x86_64 -machine accel=kvm:tcg -m 4096 -smp 2 \
+              -cdrom out/orbita-os.iso -vga std -nic user,model=e1000 -display none -monitor stdio
+
+      - name: Publicar para download
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "orbita-${{ github.run_number }}" out/orbita-os.iso $(ls tela.png 2>/dev/null) \
+            --repo "$GITHUB_REPOSITORY" --title "Orbita OS ${{ github.run_number }}" \
+            --notes "Debian 13 com Firefox. Veja tela.png para conferir o boot."
