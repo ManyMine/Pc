@@ -1,0 +1,225 @@
+@echo off
+setlocal EnableDelayedExpansion
+title Win10XPE Automatic Builder - Desktop + Shells
+color 0A
+
+:: ============================================================
+:: CONFIGURAÇÕES
+:: ============================================================
+set "WORK=C:\Win10XPE_Auto"
+set "XPE=%WORK%\Win10XPE"
+set "ISO_DIR=%WORK%\Windows10_ISO"
+set "CUSTOM=%XPE%\Custom\x64"
+set "GITSRC=%ProgramFiles%\Git"
+set "FINAL_ISO=%WORK%\Win10XPE-Custom-Final.iso"
+
+:: Windows 10 22H2 x64 (você pode trocar o link se quiser outra versão)
+set "WIN10_URL=https://software.download.prss.microsoft.com/dbazure/Win10_22H2_BrazilianPortuguese_x64.iso"
+
+fltmc >nul 2>&1 || (
+    echo.
+    echo  [ERRO] Execute este script como Administrador!
+    pause
+    exit /b 1
+)
+
+echo.
+echo  ========================================================
+echo   Win10XPE Auto Builder
+echo   Desktop + Explorer + Menu Iniciar + CMD + PS + Bash
+echo  ========================================================
+echo.
+
+:: ============================================================
+:: [1] Criar pastas
+:: ============================================================
+echo [1/7] Criando estrutura de pastas...
+if exist "%WORK%" (
+    echo     Limpando pasta antiga...
+    rmdir /s /q "%WORK%" 2>nul
+)
+mkdir "%WORK%" 2>nul
+mkdir "%XPE%" 2>nul
+mkdir "%ISO_DIR%" 2>nul
+mkdir "%CUSTOM%\Program Files\Git" 2>nul
+mkdir "%CUSTOM%\Windows\System32" 2>nul
+mkdir "%CUSTOM%\Users\Default\Desktop" 2>nul
+
+:: ============================================================
+:: [2] Baixar Win10XPE
+:: ============================================================
+echo [2/7] Baixando Win10XPE...
+echo     (Isso pode demorar alguns minutos)
+
+:: Link oficial do GitHub (versão mais recente estável)
+set "XPE_URL=https://github.com/ChrisRfr/Win10XPE/releases/download/Win10XPE_2023-08-23/Win10XPE_2023-08-23.7z.001"
+set "XPE_URL2=https://github.com/ChrisRfr/Win10XPE/releases/download/Win10XPE_2023-08-23/Win10XPE_2023-08-23.7z.002"
+set "XPE_URL3=https://github.com/ChrisRfr/Win10XPE/releases/download/Win10XPE_2023-08-23/Win10XPE_2023-08-23.7z.003"
+
+curl -L -o "%WORK%\xpe.001" "%XPE_URL%" || goto erro
+curl -L -o "%WORK%\xpe.002" "%XPE_URL2%" || goto erro
+curl -L -o "%WORK%\xpe.003" "%XPE_URL3%" || goto erro
+
+echo     Juntando arquivos do Win10XPE...
+copy /b "%WORK%\xpe.001"+"%WORK%\xpe.002"+"%WORK%\xpe.003" "%WORK%\Win10XPE.7z" >nul
+
+:: Verifica se tem 7-Zip
+where 7z >nul 2>&1
+if errorlevel 1 (
+    echo     Instalando 7-Zip...
+    winget install -e --id 7zip.7zip --accept-source-agreements --accept-package-agreements --silent
+)
+
+echo     Extraindo Win10XPE...
+"C:\Program Files\7-Zip\7z.exe" x "%WORK%\Win10XPE.7z" -o"%XPE%" -y >nul
+if not exist "%XPE%\Win10XPE.exe" (
+    echo     [AVISO] Win10XPE.exe nao encontrado. Verifique a extracao.
+)
+
+:: ============================================================
+:: [3] Baixar Windows 10 ISO
+:: ============================================================
+echo [3/7] Baixando Windows 10 ISO (22H2)...
+echo     ATENCAO: O download da ISO oficial e grande (~5 GB)
+echo     Isso pode demorar bastante.
+
+:: Alternativa mais confiavel: Media Creation Tool ou link direto
+:: Aqui usamos um metodo mais estavel
+echo.
+echo  --------------------------------------------------------
+echo   Como a Microsoft mudou os links diretos, faca o seguinte:
+echo.
+echo   1. Abra: https://www.microsoft.com/pt-br/software-download/windows10
+echo   2. Baixe a Media Creation Tool
+echo   3. Crie uma ISO do Windows 10
+echo   4. Coloque a ISO nesta pasta:
+echo      %ISO_DIR%
+echo.
+echo   Ou pressione qualquer tecla se voce JA TEM a ISO la.
+echo  --------------------------------------------------------
+pause
+
+:: Verifica se tem ISO
+dir /b "%ISO_DIR%\*.iso" >nul 2>&1
+if errorlevel 1 (
+    echo.
+    echo  [ERRO] Nenhuma ISO encontrada em %ISO_DIR%
+    echo  Coloque a ISO do Windows 10 la e rode o script de novo.
+    pause
+    exit /b 1
+)
+
+for %%I in ("%ISO_DIR%\*.iso") do set "WIN10_ISO=%%~fI"
+echo     ISO encontrada: %WIN10_ISO%
+
+:: Extrai a ISO
+echo     Extraindo ISO do Windows 10...
+mkdir "%ISO_DIR%\extracted" 2>nul
+"C:\Program Files\7-Zip\7z.exe" x "%WIN10_ISO%" -o"%ISO_DIR%\extracted" -y >nul
+
+:: ============================================================
+:: [4] Instalar / verificar Git
+:: ============================================================
+echo [4/7] Verificando Git (Bash)...
+if not exist "%GITSRC%\bin\bash.exe" (
+    if exist "%LocalAppData%\Programs\Git\bin\bash.exe" (
+        set "GITSRC=%LocalAppData%\Programs\Git"
+    ) else (
+        echo     Instalando Git...
+        winget install -e --id Git.Git --accept-source-agreements --accept-package-agreements --silent
+        set "GITSRC=%ProgramFiles%\Git"
+    )
+)
+echo     Git: %GITSRC%
+
+:: ============================================================
+:: [5] Preparar Custom Folder (Desktop + Shells)
+:: ============================================================
+echo [5/7] Preparando customizacao (Desktop + Shells)...
+
+:: Copia Git
+robocopy "%GITSRC%" "%CUSTOM%\Program Files\Git" /E /NFL /NDL /NJH /NJS /NP >nul
+
+:: Menu de shells
+>"%CUSTOM%\Windows\System32\startnet.cmd" (
+echo @echo off
+echo wpeinit
+echo set "PATH=%%PATH%%;X:\Program Files\Git\bin;X:\Program Files\Git\cmd"
+echo set "HOME=X:\"
+echo cd /d X:\
+echo :menu
+echo cls
+echo echo.
+echo echo   ========================================
+echo echo     Win10XPE - Shell Menu
+echo echo   ========================================
+echo echo.
+echo echo   1 - CMD
+echo echo   2 - PowerShell
+echo echo   3 - Bash
+echo echo   4 - Reiniciar
+echo echo   5 - Desligar
+echo echo.
+echo set /p "op=Opcao: "
+echo if "%%op%%"=="1" cmd /k
+echo if "%%op%%"=="2" powershell -NoLogo -ExecutionPolicy Bypass
+echo if "%%op%%"=="3" "X:\Program Files\Git\bin\bash.exe" --login -i
+echo if "%%op%%"=="4" wpeutil reboot
+echo if "%%op%%"=="5" wpeutil shutdown
+echo goto menu
+)
+
+:: Atalhos no Desktop
+>"%CUSTOM%\Users\Default\Desktop\1-CMD.bat" (echo @echo off & echo start cmd /k)
+>"%CUSTOM%\Users\Default\Desktop\2-PowerShell.bat" (echo @echo off & echo start powershell -NoLogo -ExecutionPolicy Bypass)
+>"%CUSTOM%\Users\Default\Desktop\3-Bash.bat" (echo @echo off & echo start "" "X:\Program Files\Git\bin\bash.exe" --login -i)
+>"%CUSTOM%\Users\Default\Desktop\Menu-Shells.bat" (echo @echo off & echo call "X:\Windows\System32\startnet.cmd")
+
+echo     Custom Folder pronto.
+
+:: ============================================================
+:: [6] Instruções finais
+:: ============================================================
+echo [6/7] Tudo preparado!
+echo.
+echo  ========================================================
+echo   PASSOS FINAIS (muito simples)
+echo  ========================================================
+echo.
+echo  1. Abra o Win10XPE.exe como Administrador:
+echo     %XPE%\Win10XPE.exe
+echo.
+echo  2. Clique em "Select the Windows Source Folder"
+echo     e selecione:
+echo     %ISO_DIR%\extracted
+echo.
+echo  3. Va em Build Core e marque:
+echo.
+echo       [x] Add Your Custom Folder
+echo       [x] Windows Explorer
+echo       [x] Desktop
+echo       [x] Network Drivers
+echo       [x] Network Additions
+echo       [x] Microsoft .NET Framework
+echo.
+echo  4. Clique no botao azul grande PLAY
+echo.
+echo  5. Espere o build terminar.
+echo     A ISO final vai aparecer na pasta do Win10XPE.
+echo.
+echo  ========================================================
+echo.
+echo [7/7] Abrindo as pastas...
+start "" "%XPE%"
+start "" "%ISO_DIR%\extracted"
+echo.
+echo Pronto. Agora so seguir os passos acima.
+pause
+exit /b 0
+
+:erro
+echo.
+echo  [ERRO] Algo deu errado no download.
+echo  Verifique sua conexao e tente novamente.
+pause
+exit /b 1
