@@ -7,14 +7,6 @@ on:
         description: "URL da ISO do Windows 10 (obrigatório)"
         required: true
         default: ""
-      architecture:
-        description: "Arquitetura"
-        required: true
-        default: "amd64"
-        type: choice
-        options:
-          - amd64
-          - x86
 
 env:
   WORK: C:\Win10XPE_Build
@@ -38,117 +30,128 @@ jobs:
             "$env:CUSTOM\Program Files\Git", `
             "$env:CUSTOM\Windows\System32", `
             "$env:CUSTOM\Users\Default\Desktop" | Out-Null
-          Write-Host "Pastas criadas com sucesso"
+          Write-Host "Pastas criadas"
 
       - name: Install 7-Zip + Git
         shell: powershell
         run: |
-          Write-Host "Instalando 7-Zip e Git (ignorando se já existirem)..."
+          Write-Host "Instalando 7-Zip e Git..."
 
           winget install -e --id 7zip.7zip --accept-source-agreements --accept-package-agreements --silent
           if ($LASTEXITCODE -ne 0 -and $LASTEXITCODE -ne -1978335189) {
-            Write-Warning "7-Zip retornou código $LASTEXITCODE"
+            Write-Warning "7-Zip código: $LASTEXITCODE"
           }
 
           winget install -e --id Git.Git --accept-source-agreements --accept-package-agreements --silent
           if ($LASTEXITCODE -ne 0 -and $LASTEXITCODE -ne -1978335189) {
-            Write-Warning "Git retornou código $LASTEXITCODE"
+            Write-Warning "Git código: $LASTEXITCODE"
           }
 
-          # Força o PATH nesta sessão
           $env:Path = "C:\Program Files\7-Zip;C:\Program Files\Git\cmd;C:\Program Files\Git\bin;" + $env:Path
 
-          # Validação final
-          if (-not (Get-Command 7z -ErrorAction SilentlyContinue)) {
-            throw "7z não está disponível"
-          }
-          if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
-            throw "git não está disponível"
-          }
+          if (-not (Get-Command 7z -ErrorAction SilentlyContinue)) { throw "7z não encontrado" }
+          if (-not (Get-Command git -ErrorAction SilentlyContinue)) { throw "git não encontrado" }
 
-          Write-Host "7-Zip e Git instalados e funcionando"
+          Write-Host "7-Zip e Git OK"
           7z | Select-Object -First 1
           git --version
 
       - name: Download Win10XPE
         shell: powershell
         run: |
-          Write-Host "Baixando Win10XPE (arquivos divididos)..."
-          
-          $base = "https://github.com/ChrisRfr/Win10XPE/releases/download/Win10XPE_2023-08-23"
-          
-          Invoke-WebRequest "$base/Win10XPE_2023-08-23.7z.001" -OutFile "$env:WORK\xpe.001"
-          Invoke-WebRequest "$base/Win10XPE_2023-08-23.7z.002" -OutFile "$env:WORK\xpe.002"
-          Invoke-WebRequest "$base/Win10XPE_2023-08-23.7z.003" -OutFile "$env:WORK\xpe.003"
-          
+          Write-Host "Baixando Win10XPE (arquivos oficiais do repositório)..."
+
+          # Links corretos (arquivos na raiz do repositório)
+          $files = @(
+            "https://github.com/ChrisRfr/Win10XPE/raw/master/Win10XPE_2023-08-23.7z.001",
+            "https://github.com/ChrisRfr/Win10XPE/raw/master/Win10XPE_2023-08-23.7z.002",
+            "https://github.com/ChrisRfr/Win10XPE/raw/master/Win10XPE_2023-08-23.7z.003"
+          )
+
+          $i = 1
+          foreach ($url in $files) {
+            $out = "$env:WORK\xpe.00$i"
+            Write-Host "Baixando parte $i ..."
+            
+            # curl é muito mais confiável que Invoke-WebRequest no GitHub
+            curl.exe -L --retry 5 --retry-delay 3 --connect-timeout 30 -o $out $url
+            
+            if (-not (Test-Path $out) -or (Get-Item $out).Length -lt 1MB) {
+              throw "Falha ao baixar parte $i"
+            }
+            $i++
+          }
+
           Write-Host "Juntando arquivos..."
           cmd /c "copy /b `"$env:WORK\xpe.001`" + `"$env:WORK\xpe.002`" + `"$env:WORK\xpe.003`" `"$env:WORK\Win10XPE.7z`""
-          
-          Write-Host "Extraindo Win10XPE..."
+
+          Write-Host "Extraindo..."
           & "C:\Program Files\7-Zip\7z.exe" x "$env:WORK\Win10XPE.7z" -o"$env:XPE" -y
-          
+
           $exe = Get-ChildItem -Path $env:XPE -Filter "Win10XPE.exe" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
           if (-not $exe) {
+            # Às vezes extrai em subpasta
+            Get-ChildItem $env:XPE -Recurse | Select-Object -First 20 FullName
             throw "Win10XPE.exe não encontrado após extração"
           }
-          
-          Write-Host "Win10XPE extraído com sucesso: $($exe.FullName)"
+
+          Write-Host "Win10XPE extraído: $($exe.FullName)"
 
       - name: Download Windows 10 ISO
         shell: powershell
         run: |
           $url = "${{ github.event.inputs.windows_iso_url }}"
           if ([string]::IsNullOrWhiteSpace($url)) {
-            throw "Você precisa informar a URL da ISO do Windows 10"
+            throw "Informe a URL da ISO do Windows 10"
           }
-          
+
           Write-Host "Baixando ISO do Windows 10..."
           Write-Host "URL: $url"
-          
+
           $isoPath = "$env:WORK\Windows10.iso"
-          Invoke-WebRequest -Uri $url -OutFile $isoPath -TimeoutSec 7200
-          
+
+          # curl com retry (mais estável para arquivos grandes)
+          curl.exe -L --retry 5 --retry-delay 5 --connect-timeout 60 -o $isoPath $url
+
           if (-not (Test-Path $isoPath)) {
             throw "Falha ao baixar a ISO"
           }
-          
+
           $size = [math]::Round((Get-Item $isoPath).Length / 1GB, 2)
           Write-Host "ISO baixada: $size GB"
 
       - name: Extract Windows 10 ISO
         shell: powershell
         run: |
-          Write-Host "Extraindo ISO do Windows 10..."
+          Write-Host "Extraindo ISO..."
           & "C:\Program Files\7-Zip\7z.exe" x "$env:WORK\Windows10.iso" -o"$env:ISO_EXTRACT" -y
-          
-          if (-not (Test-Path "$env:ISO_EXTRACT\sources\boot.wim") -and -not (Test-Path "$env:ISO_EXTRACT\sources\install.wim")) {
-            throw "ISO inválida - não encontrou boot.wim ou install.wim"
-          }
-          
-          Write-Host "ISO extraída com sucesso em $env:ISO_EXTRACT"
 
-      - name: Prepare Custom Folder (CMD + PowerShell + Bash + Desktop)
+          if (-not (Test-Path "$env:ISO_EXTRACT\sources\boot.wim") -and -not (Test-Path "$env:ISO_EXTRACT\sources\install.wim")) {
+            throw "ISO inválida - não encontrou boot.wim / install.wim"
+          }
+
+          Write-Host "ISO extraída com sucesso"
+
+      - name: Prepare Custom Folder
         shell: powershell
         run: |
-          Write-Host "Preparando Custom Folder..."
-          
-          # Localiza o Git
+          Write-Host "Preparando Custom Folder (Bash + Menu + Desktop)..."
+
           $gitSrc = "C:\Program Files\Git"
           if (-not (Test-Path "$gitSrc\bin\bash.exe")) {
             $gitSrc = "$env:LocalAppData\Programs\Git"
           }
-          
-          Write-Host "Copiando Git de $gitSrc ..."
+
+          Write-Host "Copiando Git de $gitSrc"
           robocopy $gitSrc "$env:CUSTOM\Program Files\Git" /E /NFL /NDL /NJH /NJS /NP /R:1 /W:1 | Out-Null
-          
-          # Menu de shells
+
           $menu = @"
           @echo off
           wpeinit
           set "PATH=%PATH%;X:\Program Files\Git\bin;X:\Program Files\Git\cmd"
           set "HOME=X:\"
           cd /d X:\
-          
+
           :menu
           cls
           echo.
@@ -172,72 +175,59 @@ jobs:
           if "%op%"=="5" wpeutil shutdown
           goto menu
           "@
-          
+
           $menu | Out-File -FilePath "$env:CUSTOM\Windows\System32\startnet.cmd" -Encoding ascii -Force
-          
-          # Atalhos no Desktop
+
           "@echo off`r`nstart cmd /k" | Out-File "$env:CUSTOM\Users\Default\Desktop\1-CMD.bat" -Encoding ascii
           "@echo off`r`nstart powershell -NoLogo -ExecutionPolicy Bypass" | Out-File "$env:CUSTOM\Users\Default\Desktop\2-PowerShell.bat" -Encoding ascii
           "@echo off`r`nstart `"`" `"X:\Program Files\Git\bin\bash.exe`" --login -i" | Out-File "$env:CUSTOM\Users\Default\Desktop\3-Bash.bat" -Encoding ascii
           "@echo off`r`ncall `"X:\Windows\System32\startnet.cmd`"" | Out-File "$env:CUSTOM\Users\Default\Desktop\Menu-Shells.bat" -Encoding ascii
-          
-          Write-Host "Custom Folder preparado com sucesso"
+
+          Write-Host "Custom Folder pronto"
 
       - name: Create instructions
         shell: powershell
         run: |
-          $instructions = @"
+          @"
           ================================================
           INSTRUÇÕES PARA FINALIZAR O BUILD
           ================================================
-          
+
           1. Baixe o artifact "win10xpe-prepared"
-          
-          2. Extraia o ZIP em qualquer pasta (ex: C:\Win10XPE_Build)
-          
+
+          2. Extraia o ZIP
+
           3. Execute como Administrador:
              Win10XPE\Win10XPE.exe
-          
+
           4. Clique em "Select the Windows Source Folder"
              e selecione a pasta: WinISO
-          
-          5. Vá em Build Core e marque OBRIGATORIAMENTE:
-          
+
+          5. Em Build Core marque:
+
              [x] Add Your Custom Folder
              [x] Windows Explorer
              [x] Desktop
              [x] Network Drivers
              [x] Network Additions
              [x] Microsoft .NET Framework
-          
+
           6. Clique no botão azul PLAY
-          
-          7. Aguarde o build terminar
-          
-          8. A ISO final estará na pasta do Win10XPE
-          
+
+          7. A ISO final será gerada na pasta do Win10XPE
           ================================================
-          O que já está incluso:
-          - Git completo (Bash)
-          - Menu de shells (CMD / PowerShell / Bash)
-          - Atalhos no Desktop
-          ================================================
-          "@
-          
-          $instructions | Out-File "$env:WORK\INSTRUCOES.txt" -Encoding utf8
-          Write-Host $instructions
+          "@ | Out-File "$env:WORK\INSTRUCOES.txt" -Encoding utf8
 
       - name: Pack everything
         shell: powershell
         run: |
           $zipPath = "$env:WORK\Win10XPE-Prepared.zip"
-          
-          Write-Host "Compactando tudo para download..."
+          Write-Host "Compactando..."
           & "C:\Program Files\7-Zip\7z.exe" a -tzip $zipPath `
             "$env:XPE\*" `
             "$env:ISO_EXTRACT" `
             "$env:WORK\INSTRUCOES.txt" -mx=5
-          
+
           $size = [math]::Round((Get-Item $zipPath).Length / 1MB, 1)
           Write-Host "Pacote criado: $size MB"
 
@@ -246,7 +236,7 @@ jobs:
         with:
           name: win10xpe-prepared
           path: C:\Win10XPE_Build\Win10XPE-Prepared.zip
-          retention-days: 7
+          retention-days: 5
           if-no-files-found: error
 
       - name: Upload instructions
@@ -254,4 +244,4 @@ jobs:
         with:
           name: instrucoes
           path: C:\Win10XPE_Build\INSTRUCOES.txt
-          retention-days: 7
+          retention-days: 5
