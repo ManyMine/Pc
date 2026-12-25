@@ -1,0 +1,116 @@
+name: Criar ISO (bash + cmd + PowerShell)
+
+on:
+  workflow_dispatch:
+  push:
+    paths: ['.github/workflows/iso.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  iso:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    container:
+      image: debian:trixie
+      options: --privileged
+    defaults:
+      run:
+        shell: bash
+    env:
+      PWSH_VERSION: '7.6.11'
+
+    steps:
+      - name: Instalar ferramentas
+        run: |
+          apt-get update
+          apt-get install -y live-build curl ca-certificates
+
+      - name: Configurar a ISO
+        run: |
+          mkdir build && cd build
+          lb config \
+            --distribution trixie \
+            --architectures amd64 \
+            --archive-areas main \
+            --binary-images iso-hybrid \
+            --debian-installer none \
+            --image-name minha-iso \
+            --bootappend-live "boot=live components locales=pt_BR.UTF-8 keyboard-layouts=br timezone=America/Sao_Paulo"
+
+          # Pacotes reais dos repositórios do Debian
+          cat > config/package-lists/shells.list.chroot << 'EOF'
+          bash
+          bash-completion
+          wine
+          wine64
+          libicu76
+          ca-certificates
+          locales
+          keyboard-configuration
+          console-setup
+          nano
+          EOF
+
+      - name: Baixar o PowerShell oficial da Microsoft
+        run: |
+          DEST=build/config/includes.chroot/opt/microsoft/powershell/7
+          mkdir -p "$DEST"
+          curl -fL --retry 3 -o /tmp/pwsh.tar.gz \
+            "https://github.com/PowerShell/PowerShell/releases/download/v${PWSH_VERSION}/powershell-${PWSH_VERSION}-linux-x64.tar.gz"
+          tar -xzf /tmp/pwsh.tar.gz -C "$DEST"
+          chmod +x "$DEST/pwsh"
+
+      - name: Criar o comando cmd, a tela inicial e a verificação
+        run: |
+          cd build
+          mkdir -p config/includes.chroot/usr/local/bin config/includes.chroot/etc config/hooks/normal
+
+          # cmd = interpretador cmd do Wine
+          cat > config/includes.chroot/usr/local/bin/cmd << 'EOF'
+          #!/bin/sh
+          export WINEDEBUG=-all
+          export WINEDLLOVERRIDES="mscoree,mshtml="
+          exec wine cmd "$@"
+          EOF
+          chmod +x config/includes.chroot/usr/local/bin/cmd
+
+          cat > config/includes.chroot/etc/motd << 'EOF'
+
+          Shells disponíveis:
+            bash        -> Linux (GNU Bash)
+            cmd         -> Prompt de comando (Wine). Sair: exit
+            powershell  -> PowerShell 7. Sair: exit
+
+          EOF
+
+          # Se algum programa faltar, o build falha aqui
+          cat > config/hooks/normal/9000-shells.hook.chroot << 'EOF'
+          #!/bin/sh
+          set -e
+          ln -sf /opt/microsoft/powershell/7/pwsh /usr/local/bin/pwsh
+          ln -sf pwsh /usr/local/bin/powershell
+          bash --version | head -n 1
+          wine --version
+          pwsh -NoProfile -NonInteractive -Command '$PSVersionTable.PSVersion.ToString()'
+          EOF
+          chmod +x config/hooks/normal/9000-shells.hook.chroot
+
+      - name: Gerar a ISO
+        run: |
+          cd build
+          lb build
+          sha256sum *.iso > SHA256SUMS
+          ls -lh *.iso
+
+      - name: Enviar a ISO
+        uses: actions/upload-artifact@v7
+        with:
+          name: minha-iso
+          path: |
+            build/*.iso
+            build/SHA256SUMS
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
